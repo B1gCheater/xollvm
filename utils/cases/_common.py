@@ -353,6 +353,10 @@ def render_vm_v7_gep_chain_program(annotation: str) -> str:
     return programs.render("vm.gep_chain", annotation=annotation)
 
 
+def render_vm_v7_gep_struct_program(annotation: str) -> str:
+    return programs.render("vm.gep_struct", annotation=annotation)
+
+
 def render_vm_v7_call_program(annotation: str) -> str:
     return programs.render("vm.call", annotation=annotation)
 

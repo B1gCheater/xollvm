@@ -1,4 +1,6 @@
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/ADT/Twine.h"
@@ -238,6 +240,15 @@ bool VMImpl::run() {
 
 
 
+	// Lower every GEP to a canonical byte-offset GEP (i8 element type, single
+	// index). OP_GEP/OP_GEP64 only encode base + index * element_size, which
+	// cannot represent struct field offsets (the bug behind issue #40:
+	// e_lfanew was emitted as 18 * 4 instead of the layout offset 60).
+	if (!lowerGEPs()) {
+		if (FailReason.empty()) FailReason = "GEP lowering failed";
+		return false;
+	}
+
 	// Compile function body to bytecode
 	E.setOpcodeMap(&OpMap);
 	E.setTargetBlind(SaltConst, BlindTargets);
@@ -378,5 +389,111 @@ bool VMImpl::run() {
 	buildCalleeXorCtor();
 
 	++VMFunctions;
+	return true;
+}
+
+// Lower all GEPs in F to canonical byte-offset GEPs before bytecode emission.
+//
+// The VM ISA has only OP_GEP / OP_GEP64: dst = base + idx * elemsz. That works
+// for flat arrays but not for struct field GEPs, whose byte offset is a layout
+// property, not idx * sizeof(field). Use LLVM's DataLayout-aware collectOffset
+// to split every GEP into:
+//
+//     constant byte offset + sum(variable index * element stride)
+//
+// build that expression in the pointer-index width (i32/i64) with ordinary
+// integer ops the VM already supports, and emit a single-index i8 GEP whose
+// element size is 1. Anything collectOffset cannot represent (variable struct
+// index, scalable vector stride, exotic index width) fails the pass cleanly
+// instead of being lowered incorrectly.
+bool VMImpl::lowerGEPs() {
+	const DataLayout& DL = M.getDataLayout();
+
+	SmallVector<GetElementPtrInst*, 32> GEPs;
+	for (BasicBlock& BB : F)
+		for (Instruction& I : BB)
+			if (auto* GEP = dyn_cast<GetElementPtrInst>(&I))
+				GEPs.push_back(GEP);
+
+	for (GetElementPtrInst* GEP : GEPs) {
+		// Vector-of-pointer GEPs are not supported by the VM ISA; leave them
+		// untouched so the emitter rejects the function cleanly.
+		if (!GEP->getType()->isPointerTy()) continue;
+		const unsigned AS = GEP->getPointerAddressSpace();
+		const unsigned IdxBits = DL.getIndexSizeInBits(AS);
+		if (IdxBits != 32 && IdxBits != 64) {
+			FailReason = "GEP lowering: unsupported pointer index width " +
+				std::to_string(IdxBits);
+			return false;
+		}
+
+		SmallMapVector<Value*, APInt, 4> VariableOffsets;
+		APInt ConstantOffset(IdxBits, 0);
+		if (!GEP->collectOffset(DL, IdxBits, VariableOffsets, ConstantOffset)) {
+			FailReason = "GEP lowering: GEP shape is not representable "
+				"(variable struct index or scalable element)";
+			return false;
+		}
+
+		struct Term {
+			Value* Index;
+			APInt Scale;
+		};
+		SmallVector<Term, 4> Terms;
+		for (auto& KV : VariableOffsets) {
+			Value* Index = KV.first;
+			Type* ITy = Index->getType();
+			if (!ITy->isIntegerTy()) {
+				FailReason = "GEP lowering: non-integer variable index";
+				return false;
+			}
+			const unsigned W = ITy->getIntegerBitWidth();
+			if (W != 8 && W != 16 && W != 32 && W != 64) {
+				FailReason = "GEP lowering: unsupported variable index width " +
+					std::to_string(W);
+				return false;
+			}
+			// collectOffset folds ConstantInt indices itself; any other
+			// Constant (ConstantExpr, undef, poison) is not representable by
+			// the VM's constant materialisation.
+			if (isa<Constant>(Index)) {
+				FailReason = "GEP lowering: non-ConstantInt constant index";
+				return false;
+			}
+			Terms.push_back({ Index, KV.second });
+		}
+
+		IRBuilder<> B(GEP);
+		Type* IntPtrTy = IntegerType::get(Ctx, IdxBits);
+
+		Value* ByteOffset = nullptr;
+		if (!ConstantOffset.isZero())
+			ByteOffset = ConstantInt::get(IntPtrTy, ConstantOffset);
+
+		for (const Term& T : Terms) {
+			Value* Scaled = T.Index;
+			Type* ITy = Scaled->getType();
+			if (ITy != IntPtrTy) {
+				if (ITy->getIntegerBitWidth() < IdxBits)
+					Scaled = B.CreateSExt(Scaled, IntPtrTy, "vm.gep.sext");
+				else
+					Scaled = B.CreateTrunc(Scaled, IntPtrTy, "vm.gep.trunc");
+			}
+			if (!T.Scale.isOne())
+				Scaled = B.CreateMul(Scaled, ConstantInt::get(IntPtrTy, T.Scale),
+					"vm.gep.mul");
+			if (!ByteOffset)
+				ByteOffset = Scaled;
+			else
+				ByteOffset = B.CreateAdd(ByteOffset, Scaled, "vm.gep.add");
+		}
+		if (!ByteOffset)
+			ByteOffset = ConstantInt::get(IntPtrTy, 0);
+
+		Value* NewPtr = B.CreateGEP(I8Ty, GEP->getPointerOperand(), ByteOffset,
+			"vm.gep");
+		GEP->replaceAllUsesWith(NewPtr);
+		GEP->eraseFromParent();
+	}
 	return true;
 }

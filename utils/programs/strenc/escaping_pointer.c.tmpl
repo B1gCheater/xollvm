@@ -1,0 +1,33 @@
+#include <stdint.h>
+#include <stdio.h>
+
+/* Escaping string-pointer regression (issue #39).
+   get_literal returns a pointer to a literal; the pointer escapes the frame
+   that decrypts it. strenc must keep the string in stable storage (decrypted
+   once by a module constructor) rather than returning a dead stack buffer. */
+
+#define EXPECTED_FNV 1670499998u
+
+__attribute__((noinline))
+const char *get_literal(void) {{
+    return "ESCAPING_LITERAL_POINTER_2026";
+}}
+
+__attribute__((noinline, annotate("{annotation}")))
+int obf_target(int unused_x, int unused_y) {{
+    (void)unused_x;
+    (void)unused_y;
+    const char *p = get_literal();
+    uint32_t h = 2166136261u;
+    for (const char *q = p; *q; ++q)
+        h = (h ^ (uint32_t)(unsigned char)*q) * 16777619u;
+    return (h == EXPECTED_FNV) ? 0 : 1;
+}}
+
+int main(int argc, char **argv) {{
+    (void)argc;
+    (void)argv;
+    int r = obf_target(0, 0);
+    if (r != 0) printf("FAIL strenc escaping pointer\\n");
+    return r;
+}}

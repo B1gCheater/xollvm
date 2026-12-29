@@ -1,0 +1,86 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+/* Struct-GEP regression (issue #40).
+   At -O0 clang emits layout-dependent struct GEPs with mixed-size fields,
+   nested structs, arrays of structs and a packed struct. The VM pass must
+   compute byte offsets from DataLayout rather than treating the field index
+   as an array index (e.g. e_lfanew: 18*4 instead of 60). */
+
+struct Inner {{
+    uint8_t  u8;
+    uint32_t u32;
+    uint16_t u16;
+    uint64_t u64;
+}};
+
+struct Outer {{
+    uint8_t      tag;
+    struct Inner inner;
+    uint32_t     arr[4];
+    struct Inner rows[3];
+    uint8_t      tail;
+}};
+
+struct __attribute__((packed)) Packed {{
+    uint8_t  a;
+    uint32_t b;
+    uint16_t c;
+}};
+
+__attribute__((noinline, annotate("{annotation}")))
+uint32_t obf_target(uint32_t x, uint32_t y) {{
+    struct Outer o;
+    o.tag = (uint8_t)(x ^ 0x5Au);
+    o.inner.u8  = (uint8_t)(x + 1u);
+    o.inner.u32 = (x * 2654435761u) ^ y;
+    o.inner.u16 = (uint16_t)(x + y);
+    o.inner.u64 = ((uint64_t)x << 32) | (uint64_t)(y * 17u);
+
+    for (uint32_t i = 0; i < 4u; ++i)
+        o.arr[i] = (x + i * 101u) ^ (y + i * 37u);
+
+    for (uint32_t i = 0; i < 3u; ++i) {{
+        o.rows[i].u8  = (uint8_t)(x + i);
+        o.rows[i].u32 = x ^ (y + i * 3u);
+        o.rows[i].u16 = (uint16_t)(x * 3u + i);
+        o.rows[i].u64 = ((uint64_t)(y + i) << 32) | (uint64_t)(x + i * 7u);
+    }}
+    o.tail = (uint8_t)(x + y * 3u);
+
+    uint32_t idx = (x + y) & 3u;
+    uint32_t row = (x ^ y) % 3u;
+
+    struct Packed p;
+    p.a = (uint8_t)x;
+    p.b = x + y * 5u;
+    p.c = (uint16_t)(x ^ y);
+
+    uint32_t acc = 0;
+    acc += o.tag;
+    acc += o.inner.u8;
+    acc += o.inner.u32;
+    acc += o.inner.u16;
+    acc += (uint32_t)(o.inner.u64 >> 32);
+    acc += (uint32_t)o.inner.u64;
+    acc += o.arr[idx];
+    acc += o.rows[row].u8;
+    acc += o.rows[row].u32;
+    acc += o.rows[row].u16;
+    acc += (uint32_t)(o.rows[row].u64 >> 32);
+    acc += (uint32_t)o.rows[row].u64;
+    acc += o.tail;
+    acc += p.a;
+    acc += p.b;
+    acc += p.c;
+    return acc;
+}}
+
+int main(int argc, char** argv) {{
+    uint32_t x = (argc > 1) ? (uint32_t)strtoul(argv[1], 0, 0) : 123u;
+    uint32_t y = (argc > 2) ? (uint32_t)strtoul(argv[2], 0, 0) : 456u;
+    uint32_t r = obf_target(x, y);
+    printf("R=%u\n", r);
+    return (int)(r & 0xFFu);
+}}

@@ -908,6 +908,7 @@ namespace llvm {
 		static constexpr auto RK2_F64 = VMEngine::RK2_F64;
 		static constexpr unsigned MaxArgs = VMEngine::MaxArgs;
 
+		bool lowerGEPs();
 		void stripBody();
 		void buildBytecodeGlobal();
 		void buildCalleeGlobal();

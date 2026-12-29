@@ -198,28 +198,16 @@ uint32_t BytecodeEmitter::isize(Instruction* I) {
 		auto* GEP = cast<GetElementPtrInst>(I);
 		if (!Ty->isPointerTy()) { markUnsupported(I); return 0; }
 
-		// Accept:
-		//  (1) gep ..., base, idx
-		//  (2) gep ..., base, 0, idx   (array decay pattern)
-		Value* IdxV = nullptr;
-		if (GEP->getNumIndices() == 1) {
-			IdxV = *GEP->idx_begin();
-
-		}
-		else if (GEP->getNumIndices() == 2) {
-			auto It = GEP->idx_begin();
-			Value* I0 = *It++;
-			Value* I1 = *It++;
-			auto* C0 = dyn_cast<ConstantInt>(I0);
-			if (!C0 || !C0->isZero()) { markUnsupported(I); return 0; }
-			IdxV = I1;
-
-		}
-		else {
-			markUnsupported(I); return 0;
-
+		// VMImpl::lowerGEPs() canonicalises every GEP to a single-index i8
+		// GEP with an i32/i64 index. Reject anything else: applying the old
+		// "base + idx * element-size" shortcut to a struct GEP miscompiles it.
+		if (!GEP->getSourceElementType()->isIntegerTy(8) ||
+			GEP->getNumIndices() != 1) {
+			markUnsupported(I, "unlowered GEP");
+			return 0;
 		}
 
+		Value* IdxV = *GEP->idx_begin();
 		Type* IT = IdxV->getType();
 		if (!(IT->isIntegerTy(32) || IT->isIntegerTy(64))) { markUnsupported(I); return 0; }
 		return 6;
@@ -858,40 +846,24 @@ void BytecodeEmitter::emit(Instruction* I) {
 	if (Op == Instruction::GetElementPtr && Ty->isPointerTy()) {
 		auto* GEP = cast<GetElementPtrInst>(I);
 
-		// Accept:
-		//  (1) gep ..., base, idx
-		//  (2) gep ..., base, 0, idx
-		Value* IdxV = nullptr;
-		if (GEP->getNumIndices() == 1) {
-			IdxV = *GEP->idx_begin();
+		// Only the canonical i8 byte-offset GEP produced by lowerGEPs() is
+		// emitted here. The interpreter computes base + idx * elemsz; with
+		// elemsz == 1 that is an exact byte offset for every source GEP shape.
+		if (!GEP->getSourceElementType()->isIntegerTy(8) ||
+			GEP->getNumIndices() != 1) {
+			markUnsupported(I, "unlowered GEP"); return;
 		}
-		else if (GEP->getNumIndices() == 2) {
-			auto It = GEP->idx_begin();
-			Value* I0 = *It++;
-			Value* I1 = *It++;
-			auto* C0 = dyn_cast<ConstantInt>(I0);
-			if (!C0 || !C0->isZero()) { markUnsupported(I); return; }
-			IdxV = I1;
-		}
-		else {
-			markUnsupported(I); return;
-		}
-
+		Value* IdxV = *GEP->idx_begin();
 		Type* IT = IdxV->getType();
 		const bool IdxIs64 = IT->isIntegerTy(64);
 		if (!(IT->isIntegerTy(32) || IdxIs64)) { markUnsupported(I); return; }
 
-		// Encode element size as u16le so the interpreter can compute the byte offset.
-		// Use result element type (works for both ptr-to-T and ptr-to-[N x T] with leading 0 index).
-		Type* ElemTy = GEP->getResultElementType();
-		uint64_t ESz = DL->getTypeStoreSize(ElemTy);
-		uint16_t ElemSz = (ESz > 0xFFFFu) ? 0xFFFFu : (uint16_t)ESz;
 		bop(IdxIs64 ? OP_GEP64 : OP_GEP);
 		b8(xorSalt(newPR(I)));
 		b8(xorSalt(pr(GEP->getPointerOperand())));
 		b8(xorSalt(IdxIs64 ? vr64(IdxV) : vr(IdxV)));
-		b8((uint8_t)(ElemSz & 0xFF));          // elemsz lo
-		b8((uint8_t)(ElemSz >> 8));            // elemsz hi
+		b8(1);                                 // elemsz lo = 1 byte
+		b8(0);                                 // elemsz hi
 		return;
 	}
 

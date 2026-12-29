@@ -195,6 +195,25 @@ a subsequent `-O2` pipeline.
 
 If the function is skipped, the skip reason is recorded in the obfuscation report JSON.
 
+The checks above are structural. Bytecode emission also rejects instructions and value
+types the VM ISA cannot represent and records a skip instead of generating wrong code.
+Known emitter-level gaps include `icmp` on `i8` or pointer operands, `i1` stores, non-trivial
+`llvm.memcpy`/`llvm.memset`, `llvm.trap`, `inttoptr` from non-i32 integers, and
+`zext i1 -> i8`. Use `-obf-verbose` or the skip report to see the exact rejected instruction.
+
+### GEP lowering
+
+Before slot assignment, every `getelementptr` in the function is lowered using the module's
+`DataLayout`. `GetElementPtrInst::collectOffset()` splits it into a constant byte offset plus
+variable index terms scaled by the real alloc-size stride of each indexed element; that
+expression is built in the pointer index width (`i32`/`i64`) and the result becomes a
+single-index `getelementptr i8`. Struct field offsets, nested aggregates, arrays of structs
+and packed structs therefore become explicit byte offsets instead of being treated as
+`field_index * sizeof(field)`. GEPs that cannot be represented (variable struct index,
+scalable vector stride, non-i32/i64 variable index, non-`ConstantInt` constant indices) cause
+the pass to skip the function rather than emit wrong code. `OP_GEP`/`OP_GEP64` consequently
+only ever see canonical `i8` GEPs with `elemsz = 1`.
+
 ### PHI demotion
 
 The bytecode ISA has no PHI concept. Before bytecode emission, all PHI nodes are demoted to
@@ -274,7 +293,7 @@ passed through a per-function permutation (see [Opcode permutation](#opcode-perm
 | `OP_INTTOPTR` | 0x06 | `opc dstp:u8 src:u8` (3 B) | `inttoptr` vreg → preg. |
 | `OP_LOAD32` | 0x07 | `opc dst:u8 ptrreg:u8` (3 B) | Load i32 from address in preg. |
 | `OP_STORE32` | 0x08 | `opc val:u8 ptrreg:u8` (3 B) | Store i32 to address in preg. |
-| `OP_GEP` | 0x09 | `opc dstp:u8 basep:u8 idx:u8 elemsz:u16le` (6 B) | GEP: `basep + idx * elemsz` → preg. |
+| `OP_GEP` | 0x09 | `opc dstp:u8 basep:u8 idx:u8 elemsz:u16le` (6 B) | GEP: `basep + idx * elemsz` → preg. Emitter emits `elemsz=1` for the canonical i8 GEPs produced by GEP lowering. |
 | `OP_LOAD8` | 0x1B | `opc dst:u8 ptrreg:u8` (3 B) | Load i8 (zero-extend to i32). |
 | `OP_STORE8` | 0x1C | `opc val:u8 ptrreg:u8` (3 B) | Truncate vreg to i8, store. |
 | `OP_LOAD16` | 0x1D | `opc dst:u8 ptrreg:u8` (3 B) | Load i16 (zero-extend to i32). |
@@ -300,7 +319,7 @@ passed through a per-function permutation (see [Opcode permutation](#opcode-perm
 | `OP_CAST64` | 0x16 | `opc dst:u8 src:u8 kind:u8` (4 B) | Cross-file cast between i32 and i64. See Cast64Kind table. |
 | `OP_BINOP64` | 0x17 | `opc dst64:u8 a64:u8 b64:u8 subop:u8` (5 B) | Binary op on vreg64 file. Same BinSubop encoding. |
 | `OP_ICMP64` | 0x1A | `opc dst:u8 a64:u8 b64:u8 pred:u8` (5 B) | 64-bit integer compare; result → vreg (i32). |
-| `OP_GEP64` | 0x19 | `opc dstp:u8 basep:u8 idx64:u8 elemsz:u16le` (6 B) | GEP with 64-bit index. |
+| `OP_GEP64` | 0x19 | `opc dstp:u8 basep:u8 idx64:u8 elemsz:u16le` (6 B) | GEP with 64-bit index (canonical i8 GEPs, `elemsz=1`). |
 | `OP_LOADI64` | 0x33 | `opc dst64:u8 imm:i64le` (10 B) | Load 64-bit immediate into vreg64. Emitted by `constInStream` to carry i64 constants inside the encrypted bytecode prologue instead of a plaintext wrapper store. |
 
 </details>

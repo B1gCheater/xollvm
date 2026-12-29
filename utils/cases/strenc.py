@@ -9,6 +9,7 @@ from gates.strenc import SECRET_A
 
 
 _AES = "obf: strenc(minlen=4,aes=1,keysplit=1)"
+_CHACHA = "obf: strenc(minlen=4)"
 _XOR = "obf: strenc(minlen=4,aes=0)"
 _STUB = ("obf: strenc(minlen=4,aes=1,keysplit=1), "
          "mba(prob=80,depth=2,maxSites=150), "
@@ -70,6 +71,16 @@ def register(reg: Registry, **_opts) -> None:
                                          annotation=_AES, secret=SECRET_A),
             gates=["strenc_no_plaintext", "strenc_decrypt_present",
                    "strenc_persistent_global_ctor"],
+            category="strenc")
+    # Escaping pointer regression (#39): a returned literal must stay valid
+    # after the decrypting function returns (stable-global decrypt path).
+    # Use the default ChaCha20 path, which also scrubs the stack buffer and
+    # therefore failed visibly before the #39 fix.
+    reg.add(name="strenc_escaping_pointer", passes=["strenc"],
+            ann_override=_CHACHA,
+            src_override=programs.render("strenc.escaping_pointer",
+                                         annotation=_CHACHA),
+            gates=["strenc_persistent_global_ctor"],
             category="strenc")
     reg.add(name="aes_stub_obfuscated", passes=["strenc", "mba", "bcf"],
             ann_override=_STUB,

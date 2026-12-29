@@ -17,6 +17,7 @@ from ._common import (
     render_vm_v7_float_mem_program,
     render_vm_v7_float_ret_program,
     render_vm_v7_gep_chain_program,
+    render_vm_v7_gep_struct_program,
     render_vm_v7_i64_ops_program,
     render_vm_v7_icmp_program,
     render_vm_v7_memory_program,
@@ -177,6 +178,13 @@ def register(reg: Registry, **_opts) -> None:
             gates=VM_CORE_GATES + ["vm_enc_ctor"],
             extra_opts=_DBG, category="vm",
             src_override=render_vm_v7_gep_chain_program(vm_v7))
+    # Struct GEP regression (#40): mixed-size/nested struct fields, arrays of
+    # structs and a packed struct must be indexed by DataLayout byte offsets.
+    reg.add(name="rt_vm_v7_gep_struct", passes=["vm"],
+            ann_override=vm_v7,
+            gates=VM_CORE_GATES + ["vm_enc_ctor"],
+            extra_opts=_DBG, category="vm",
+            src_override=render_vm_v7_gep_struct_program(vm_v7))
     reg.add(name="rt_vm_v7_call", passes=["vm"],
             ann_override=vm_v7,
             gates=VM_CORE_GATES + ["vm_enc_ctor", "vm_callees_global"],
