@@ -261,18 +261,23 @@ PreservedAnalyses AntiDecompilerPass::run(Function& F,
 			ClobberOverride = std::string(ADecClobbersAArch64);
 	}
 
+	std::string PrefixStr = std::string(ADecPrefix);
+	if (PrefixStr.empty())
+		PrefixStr = "adec";
+
+	// Construct the ADec context first so its deterministic pass RNG can
+	// seed the per-function dynamic gadget pool.
+	ADecCtx Ctx(F, AM, Cfg, Foc, nullptr, PrefixStr, ADecRandomizeConsts);
+
+	const uint64_t GadgetPoolSeed = Ctx.R.forkSeed("adec.gadget.pool");
 	llvm::obf::adec::GadgetPool Pool(Backend, CliGadgetFiles,
 	                                 ADecDisableBuiltinGadgets,
 	                                 ClobberOverride,
 	                                 Cfg.gadgetsFile,
 	                                 Cfg.inlineAsm,
-	                                 EffCategories);
-
-	std::string PrefixStr = std::string(ADecPrefix);
-	if (PrefixStr.empty())
-		PrefixStr = "adec";
-
-	ADecCtx Ctx(F, AM, Cfg, Foc, &Pool, PrefixStr, ADecRandomizeConsts);
+	                                 EffCategories,
+	                                 GadgetPoolSeed);
+	Ctx.Pool = &Pool;
 
 	auto Registry = llvm::obf::adec::buildTechniqueRegistry();
 	BudgetTable Split = parseBudgetSplit(std::string(ADecBudgetSplit));

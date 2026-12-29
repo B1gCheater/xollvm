@@ -43,16 +43,19 @@ static void buildDecoyBlock(ADecCtx& Ctx, llvm::BasicBlock* DeadBB,
 
 	llvm::Value* Mix1 =
 	    B.CreateXor(Ld1, llvm::ConstantInt::get(I32, K1), Ctx.prefixed("dk.x1"));
-	uint32_t MulConst = 0x9e3779b1u;
-	if (Ctx.RandomizeConsts)
-		MulConst = Ctx.DecoyRng.u32() | 1u; // keep odd
+	// Always derive the decoy payload from the per-function RNG. The
+	// multiplier is a non-zero odd value and the shift stays in 1..31 so
+	// the lshr is well-defined for i32.
+	uint32_t MulConst = Ctx.DecoyRng.u32() | 1u;
+	unsigned ShiftAmt = 1u + Ctx.DecoyRng.range(31u); // 1..31
 	llvm::Value* Mix2 = B.CreateMul(
 	    Mix1, llvm::ConstantInt::get(I32, MulConst), Ctx.prefixed("dk.m1"));
 	llvm::Value* Mix3 = B.CreateLShr(
-	    Mix2, llvm::ConstantInt::get(I32, 7), Ctx.prefixed("dk.s1"));
+	    Mix2, llvm::ConstantInt::get(I32, ShiftAmt), Ctx.prefixed("dk.s1"));
 	llvm::Value* Mix4 = B.CreateXor(Mix2, Mix3, Ctx.prefixed("dk.x2"));
 
-	llvm::Value* AsFloat = B.CreateSIToFP(Mix4, DblTy, Ctx.prefixed("dk.f1"));
+	// Unsigned cast keeps the subsequent fptoui in range for every Mix4.
+	llvm::Value* AsFloat = B.CreateUIToFP(Mix4, DblTy, Ctx.prefixed("dk.f1"));
 	auto* StD = B.CreateStore(AsFloat, FakeDbl);
 	StD->setVolatile(true);
 
@@ -77,11 +80,10 @@ static void buildDecoyBlock(ADecCtx& Ctx, llvm::BasicBlock* DeadBB,
 
 	if (EffStrength >= 2) {
 		llvm::Value* FConv = B.CreateUIToFP(Mix4, FltTy, Ctx.prefixed("dk.fc"));
-		double FpA = 3.14159, FpB = 2.71828;
-		if (Ctx.RandomizeConsts) {
-			FpA = (double)(Ctx.DecoyRng.u32() & 0xFFFFu) / 1000.0 + 0.5;
-			FpB = (double)(Ctx.DecoyRng.u32() & 0xFFFFu) / 1000.0 + 0.5;
-		}
+		// Finite positive values in [0.5, 64.5); no NaN/Inf. ConstantFP
+		// materializes them in the float constant type FltTy below.
+		double FpA = 0.5 + (double)Ctx.DecoyRng.range(0x10000u) / 1024.0;
+		double FpB = 0.5 + (double)Ctx.DecoyRng.range(0x10000u) / 1024.0;
 		llvm::Value* FMul = B.CreateFMul(
 		    FConv, llvm::ConstantFP::get(FltTy, FpA), Ctx.prefixed("dk.fm"));
 		llvm::Value* FAdd = B.CreateFAdd(
@@ -89,8 +91,9 @@ static void buildDecoyBlock(ADecCtx& Ctx, llvm::BasicBlock* DeadBB,
 		(void)FAdd;
 
 		llvm::Value* Wide = B.CreateZExt(Mix4, I64, Ctx.prefixed("dk.w"));
+		unsigned WideShift = 1u + Ctx.DecoyRng.range(63u); // 1..63
 		llvm::Value* Shl = B.CreateShl(
-		    Wide, llvm::ConstantInt::get(I64, 32), Ctx.prefixed("dk.wsh"));
+		    Wide, llvm::ConstantInt::get(I64, WideShift), Ctx.prefixed("dk.wsh"));
 		llvm::Value* Or = B.CreateOr(Wide, Shl, Ctx.prefixed("dk.wor"));
 		llvm::AllocaInst* FakeI64 =
 		    B.CreateAlloca(I64, nullptr, Ctx.prefixed("dk.i64"));

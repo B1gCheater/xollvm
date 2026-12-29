@@ -1,39 +1,29 @@
 #include "llvm/Transforms/Obfuscator/ADec/ArchBackend.h"
 
+#include <cstdint>
+#include <string>
+
 using namespace llvm;
 using namespace llvm::obf::adec;
 
 namespace {
 
-// x86_64 anti-disassembly gadgets.
-//
-// Each gadget is a short unconditional jmp that skips over bytes which,
-// when decoded linearly, look like the start of a multi-byte instruction.
-// This causes linear-sweep disassemblers (and recursive-descent ones that
-// fall through) to desync their instruction stream.
-static const GadgetSpec kX86_64Builtin[] = {
-	// jmp +1, fake CALL prefix (linear scan eats 4 bytes as rel32 operand)
-	{"x86.fakecall.rel32",   "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x01,0xe8"},
-	// jmp +2, fake JZ near prefix (eats 4 bytes as rel32)
-	{"x86.fakejz",           "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x02,0x0f,0x84"},
-	// jmp +1, LOCK prefix (next insn gets illegal LOCK → decode confusion)
-	{"x86.lockprefix",       "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x01,0xf0"},
-	// jmp +3, fake REX.W + MOV imm64 prefix (eats 8 more bytes)
-	{"x86.rex.movabs",       "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x03,0x48,0xb8,0xff"},
-	// jmp +2, fake REP RET sequence (confuses AMD64 return prediction)
-	{"x86.repret",           "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x02,0xf3,0xc3"},
-	// jmp +1, VEX 3-byte prefix (eats 2 more bytes as VEX fields)
-	{"x86.vex3",             "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x01,0xc4"},
-	// jmp +2, fake JNZ near prefix
-	{"x86.fakejnz",          "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x02,0x0f,0x85"},
-	// jmp +4, fake CALL with partial modrm — linear scan misreads 4 bytes
-	{"x86.fakecall.modrm",   "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x04,0xe8,0x00,0x00,0x00"},
-	// jmp +3, fake LEA r64,[rip+disp32] prefix — common IDA pattern
-	{"x86.fakelea",          "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x03,0x48,0x8d,0x05"},
-	// jmp +2, fake 2-byte NOP prefix (0f 1f) — benign but desync
-	{"x86.fakenop",          "x86_64", "anti-disasm", 1, "", ".byte 0xeb,0x02,0x0f,0x1f"},
-};
+// Append a byte as "0xNN" so generated .byte directives stay pure hex.
+static void appendHexByte(std::string& Out, uint8_t B) {
+	static const char Hex[] = "0123456789abcdef";
+	Out += "0x";
+	Out.push_back(Hex[B >> 4]);
+	Out.push_back(Hex[B & 0x0f]);
+}
 
+// x86_64 anti-disassembly gadgets are generated per function/seed.
+//
+// Every gadget starts with a short unconditional jmp (0xeb) whose rel8
+// displacement skips exactly Len bytes of pseudo-instruction data. At
+// runtime the CPU only executes the jmp, so control flow and register
+// state are untouched. A linear-sweep disassembler instead decodes the
+// skipped bytes (prefixes / random data), desyncing its instruction
+// stream. The byte sequence is never a fixed dictionary.
 class X86_64Backend final : public ADecArchBackend {
 public:
 	llvm::StringRef archName() const override { return "x86_64"; }
@@ -42,8 +32,50 @@ public:
 		return T.isX86() && T.isArch64Bit();
 	}
 
-	llvm::ArrayRef<GadgetSpec> builtinGadgets() const override {
-		return kX86_64Builtin;
+	void generateBuiltinGadgets(
+	    llvm::obf::Rng& R, llvm::StringSaver& Saver,
+	    llvm::SmallVectorImpl<GadgetSpec>& Out) const override {
+		// Common x86 multi-byte / prefix bytes mixed with random bytes.
+		static const uint8_t PseudoPrefixes[] = {
+		    0x48, 0x49, 0x4c, // REX.W / REX.WB / REX.WR
+		    0x66,             // operand-size prefix
+		    0x0f,             // two-byte opcode escape
+		    0xe8,             // CALL rel32
+		    0xf0,             // LOCK prefix
+		    0xf3,             // REP/REPNE prefix
+		    0xc4,             // VEX 3-byte prefix
+		    0x2e,             // CS segment override
+		};
+
+		const unsigned Count = 12u + R.range(13u); // 12..24 gadgets
+		for (unsigned I = 0; I < Count; ++I) {
+			// Short jmp displacements are rel8; keep within 1..8 so the
+			// branch target is immediately after the skipped pseudo bytes.
+			const unsigned Len = 1u + R.range(8u); // 1..8 bytes
+
+			std::string Body = ".byte 0xeb,";
+			appendHexByte(Body, (uint8_t)Len);
+			for (unsigned J = 0; J < Len; ++J) {
+				uint8_t B;
+				if (R.range(2u) == 0)
+					B = PseudoPrefixes[R.range(
+					    (uint32_t)(sizeof(PseudoPrefixes) /
+					               sizeof(PseudoPrefixes[0])))];
+				else
+					B = (uint8_t)R.range(256u);
+				Body.push_back(',');
+				appendHexByte(Body, B);
+			}
+
+			GadgetSpec G;
+			G.Name = Saver.save("x86.dyn." + std::to_string(I));
+			G.Arch = Saver.save(archName());
+			G.Category = Saver.save("anti-disasm");
+			G.Weight = 1;
+			// Clobbers left empty: the pool supplies DefaultClobbers.
+			G.Body = Saver.save(Body);
+			Out.push_back(G);
+		}
 	}
 
 	llvm::StringRef defaultClobbers() const override {

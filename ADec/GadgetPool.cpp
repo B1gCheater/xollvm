@@ -32,7 +32,8 @@ GadgetPool::GadgetPool(const ADecArchBackend* B,
                        llvm::StringRef ClobberOverride,
                        llvm::StringRef PerFnFile,
                        llvm::StringRef InlineAsmBodies,
-                       llvm::ArrayRef<std::string> CategoryFilterIn)
+                       llvm::ArrayRef<std::string> CategoryFilterIn,
+                       uint64_t Seed)
 	: Backend(B) {
 
 	if (!Backend)
@@ -48,7 +49,13 @@ GadgetPool::GadgetPool(const ADecArchBackend* B,
 	}
 
 	if (!DisableBuiltins) {
-		for (const GadgetSpec& G : Backend->builtinGadgets())
+		// Dynamic built-ins use a dedicated per-function RNG fork seeded
+		// from the ADec pass RNG, so explicit seeds stay reproducible and
+		// different seeds produce different gadget byte streams.
+		llvm::obf::Rng BuiltinRng(Seed);
+		llvm::SmallVector<GadgetSpec, 32> Generated;
+		Backend->generateBuiltinGadgets(BuiltinRng, Saver, Generated);
+		for (const GadgetSpec& G : Generated)
 			appendFiltered(G);
 	}
 

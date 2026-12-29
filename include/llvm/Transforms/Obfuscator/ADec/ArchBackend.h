@@ -1,6 +1,8 @@
 #pragma once
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/StringSaver.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Obfuscator/ADec/Types.h"
 #include <memory>
@@ -23,8 +25,13 @@ public:
 	// True when this backend targets the given triple.
 	virtual bool matches(const llvm::Triple& T) const = 0;
 
-	// Compile-time gadget table for this arch.
-	virtual llvm::ArrayRef<GadgetSpec> builtinGadgets() const = 0;
+	// Generate a per-seed pool of built-in gadgets for this arch. The
+	// generated bodies and spec strings must be allocated from Saver (or
+	// otherwise outlive the GadgetPool) so the resulting StringRefs stay
+	// valid for the lifetime of the pool.
+	virtual void generateBuiltinGadgets(
+	    llvm::obf::Rng& R, llvm::StringSaver& Saver,
+	    llvm::SmallVectorImpl<GadgetSpec>& Out) const = 0;
 
 	// Default inline-asm clobber list, already formatted ("~{a},~{b}").
 	// Empty string means no clobbers.

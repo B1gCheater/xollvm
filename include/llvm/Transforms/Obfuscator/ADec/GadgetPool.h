@@ -5,6 +5,7 @@
 #include "llvm/Support/StringSaver.h"
 #include "llvm/Transforms/Obfuscator/ADec/ArchBackend.h"
 #include "llvm/Transforms/Obfuscator/ADec/Types.h"
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -14,13 +15,13 @@ namespace adec {
 
 // Aggregated, ready-to-use gadget set for one execution context.
 // Merges sources in priority order:
-//   1. Built-in compile-time tables (unless suppressed by CLI)
+//   1. Per-seed dynamically generated built-in gadgets (unless suppressed)
 //   2. Global JSON files from -adec-gadgets-file
 //   3. Per-function JSON file from `obf:adec(gadgets="...")` annotation
 //   4. Per-function inline asm from `obf:adec(asmInline="...")` annotation
 //
 // Category and arch filters are applied after the merge.
-// Strings loaded from JSON / inline are owned by the pool's StringSaver,
+// Strings generated/loaded into the pool are owned by its StringSaver,
 // so GadgetSpec StringRefs remain valid for the pool's lifetime.
 class GadgetPool {
 public:
@@ -35,7 +36,8 @@ public:
 	           llvm::StringRef ClobberOverride,
 	           llvm::StringRef PerFnFile,
 	           llvm::StringRef InlineAsmBodies,
-	           llvm::ArrayRef<std::string> CategoryFilter);
+	           llvm::ArrayRef<std::string> CategoryFilter,
+	           uint64_t Seed);
 
 	llvm::ArrayRef<GadgetSpec> gadgets() const { return Gadgets; }
 	llvm::StringRef defaultClobbers() const { return DefaultClobbers; }
