@@ -7,7 +7,10 @@
 
 namespace llvm {
 
+	// Non-zero = reproducible base seed (debug/testing). Omitted or 0 = auto:
+	// fresh entropy per run, or module-identifier hash when ObfDeterministic.
 	extern llvm::cl::opt<uint64_t> ObfSeed;
+	// Debug/testing only; effective only when no explicit non-zero ObfSeed.
 	extern llvm::cl::opt<bool> ObfDeterministic;
 	extern llvm::cl::opt<bool> ObfVerbose;
 

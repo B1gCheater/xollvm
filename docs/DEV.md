@@ -113,7 +113,7 @@ either way.
 
 - Produces a `Function* → ObfuscationConfig` map.
 - Computes module seed derivation data (module identifier, options).
-- Optionally emits a seed manifest (`-obf-seed-manifest`).
+- Optionally prints a seed manifest to stderr (`-obf-seed-manifest`, debug-only bool).
 
 The cache is accessed via `getObfCache(MAM, M)` / `getObfCache(F, FAM)` helpers.
 
@@ -186,18 +186,22 @@ driver rejects this combination.
 
 Seeding is hierarchical:
 
-- **Base seed**: from `-obf-seed`.
+- **Base seed**: from `-obf-seed`. Omitted or `0` means **auto**; only an explicitly
+  provided non-zero value pins the base seed.
 - **Module seed**:
-  - if `-obf-seed != 0`: use the base seed directly.
-  - else if `-obf-deterministic`: hash the module identifier.
-  - else: `std::random_device` (non-reproducible).
+  - if `-obf-seed` was explicitly provided and is non-zero: use the base seed directly.
+  - else if `-obf-deterministic` (debug/testing only): hash the module identifier.
+  - else: fresh high-entropy seed from `std::random_device` mixed with clock/address
+    jitter (non-reproducible; never a fixed `0`).
 - **Function seed**: `mix(moduleSeed, stableHash(F.getName()))`.
 - **Pass seed**: `deriveSeed(functionSeed, passIdString)`.
 
 This enables:
-- Reproducible builds (fixed seed).
-- Reproducible debugging even without an explicit seed (deterministic mode).
+- Reproducible debug/test runs (explicit non-zero seed).
+- Reproducible debugging without an explicit seed (deterministic mode, debug/testing only).
 - Controlled per-pass randomness without cross-contamination between passes or functions.
+- Fresh per-run seeds for release builds (omit `-obf-seed` or pass `0`). Do not reuse a
+  fixed seed such as `1` as a release default.
 
 ### IR growth budgeting
 
@@ -253,6 +257,12 @@ The reporting system answers:
   indirect branches, callbr count, indirect call count.
 
 CFG artifacts are emitted when `-obf-report-dir` is set.
+
+> [!WARNING]
+> Report JSON/DOT/HTML, seed manifests, `-obf-dump-config`, `-obf-metrics`, and
+> `-obf-verbose` record seeds, function names, config, and module/source paths. Treat them
+> as development-only audit output; do not publish or archive them with release build
+> artifacts or CI artifacts.
 
 ### JSON schema
 
@@ -430,10 +440,15 @@ When in doubt:
 
 ### Debug info handling
 
-Options:
+> [!WARNING]
+> `-obf-strip-debug` and `-obf-debug-synthetic` are **not implemented** in this tree (no
+> corresponding `cl::opt` exists). Earlier docs listed them as options; do not rely on them
+> or pass them on the command line.
 
-- `-obf-strip-debug`: remove debug metadata (explicit opt-in).
-- `-obf-debug-synthetic`: mark inserted instructions as synthetic debug info where possible.
+Release builds should use a Release (`NDEBUG`) toolchain and must not ship debug info or
+intermediate artifacts (`.obj`, LLVM IR/bitcode, PDB, MAP). The report / seed-manifest /
+dump-config / metrics / verbose outputs are development diagnostics only and should not be
+archived with release builds or CI artifacts.
 
 The `DebugInfoPreserver` utility should be used by passes that:
 - Clone instructions.

@@ -5,6 +5,8 @@
 #include "llvm/Transforms/Obfuscator/ObfuscationOptions.h"
 #include "llvm/Transforms/Obfuscator/Rng.h"
 #include "llvm/Support/CommandLine.h"
+#include <chrono>
+#include <cstdint>
 #include <random>
 
 
@@ -18,18 +20,27 @@ uint64_t ObfuscationAnnotationCache::getFunctionSeed(const Function& F) const {
 	return llvm::obf::mix64(ModuleSeed ^ llvm::obf::fnv1a64(F.getName()) ^ 0x9E3779B97F4A7C15ull);
 }
 static uint64_t computeModuleSeed(const Module& M) {
-	if (ObfSeed.getNumOccurrences() > 0)
-		return ObfSeed;
+	// Only an explicitly provided, non-zero -obf-seed pins the module seed.
+	// Omitting the flag or passing -obf-seed=0 both mean "auto": fresh entropy
+	// per run, or a deterministic module-id derivation in debug mode.
+	if (ObfSeed.getNumOccurrences() > 0 && ObfSeed.getValue() != 0)
+		return ObfSeed.getValue();
 	if (ObfDeterministic) {
 		return llvm::obf::mix64(llvm::obf::fnv1a64(M.getModuleIdentifier()) ^ 0xD1B54A32D192ED03ull);
 	}
 	// Non-deterministic: OS entropy, mixed full-width so no draw's high bits
 	// are discarded (the old shift-and-xor kept only ~16 bits of three draws).
+	// Also fold in clock/address jitter so an implementation whose
+	// random_device is deterministic still yields a fresh seed per process.
 	std::random_device rd;
 	auto draw64 = [&] { return ((uint64_t)rd() << 32) | (uint64_t)rd(); };
 	uint64_t s = llvm::obf::mix64(draw64());
 	s = llvm::obf::mix64(s ^ draw64());
-	return s;
+	uint64_t Time = (uint64_t)std::chrono::high_resolution_clock::now()
+		.time_since_epoch().count();
+	s = llvm::obf::mix64(s ^ Time);
+	s = llvm::obf::mix64(s ^ (uint64_t)reinterpret_cast<std::uintptr_t>(&M));
+	return s == 0 ? 0x9E3779B97F4A7C15ull : s;
 }
 
 

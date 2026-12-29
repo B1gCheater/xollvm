@@ -240,8 +240,9 @@
  *   module-level pass — annotate any one function to enable it module-wide.
  *
  *   min|minlen|minLength [1-100]  (?)  only encrypt strings this long or more
- *   cipher   {chacha|aes|xor}     (aes)  cipher family (chacha = tableless)
- *   aes      [0/1]                (1)   enable AES-CTR (ignored if cipher set)
+ *   cipher   {chacha|aes|xor}     (chacha) cipher family (chacha = tableless default)
+ *   aes      [0/1]                (1)   AES-CTR shortcut: aes=1 selects AES over the
+ *                                        chacha default, aes=0 = legacy XOR; cipher= overrides
  *   keysplit [0/1]                (1)   split the key across segments
  *
  *   e.g.  OBF("strenc(cipher=chacha, min=4)")
@@ -380,8 +381,11 @@
 |*  These are set on the opt/clang command line, not in source. Listed here   *|
 |*  so the reference is complete:                                             *|
 |*                                                                            *|
-|*    -obf-seed=N              reproducible-build base seed                   *|
-|*    -obf-deterministic       derive a stable seed from the module id        *|
+|*    -obf-seed=N              non-zero = reproducible seed (debug/test only);*|
+|*                             0/omitted = auto (fresh random; release)      *|
+|*    -obf-deterministic       debug/test only: with no non-zero seed derive  *|
+|*                             a stable seed from the module id               *|
+|*    -obf-seed-manifest       print debug seed manifest to stderr (bool)     *|
 |*    -obf-verbose             log annotation parsing + pass decisions        *|
 |*    -obf-verify              verify IR after every pass (fatal on break)    *|
 |*    -obf-max-function-insts  skip functions above N instructions            *|
