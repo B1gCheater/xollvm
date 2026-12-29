@@ -5,11 +5,16 @@
 using namespace llvm;
 
 cl::opt<uint64_t> llvm::ObfSeed("obf-seed",
-	cl::desc("Base seed for obfuscation (enables reproducible builds)."),
+	cl::desc("Base seed for obfuscation. Non-zero pins a reproducible build; "
+	         "0 or omitted = auto (fresh high-entropy seed each run, or "
+	         "deterministic module-id derivation with -obf-deterministic). "
+	         "Use a fixed seed for debugging/testing only, not release builds."),
 	cl::init(0));
 
 cl::opt<bool> llvm::ObfDeterministic("obf-deterministic",
-	cl::desc("If true and -obf-seed is not provided"),
+	cl::desc("Debug/testing only: when -obf-seed is omitted or 0, derive the "
+	         "module seed from a stable hash of the module identifier instead "
+	         "of random entropy. Ignored when a non-zero -obf-seed is given."),
 	cl::init(false));
 
 cl::opt<bool> llvm::ObfVerbose("obf-verbose",
@@ -18,7 +23,7 @@ cl::opt<bool> llvm::ObfVerbose("obf-verbose",
 
 cl::opt<bool> llvm::ObfSeedManifest(
 	"obf-seed-manifest",
-	llvm::cl::desc("Print per-function/per-pass seed manifest (debug)"),
+	llvm::cl::desc("Print per-function/per-pass seed manifest to stderr (debug only; do not archive with release artifacts)"),
 	llvm::cl::init(false));
 
 cl::opt<bool> llvm::ObfSeedManifestMD(

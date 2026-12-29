@@ -146,12 +146,17 @@ int fn(int x) { return x; }
 clang -S -emit-llvm -O0 -g test.c -o test.ll
 
 # 2) Run the module entry pass
-opt -passes=obfuscation -S test.ll -o test.obf.ll \
-  -obf-seed=1 -obf-deterministic -obf-verify
+opt -passes=obfuscation -S test.ll -o test.obf.ll -obf-verify
 
 # 3) Compile obfuscated IR to native
 clang test.obf.ll -O2 -o test.obf
 ```
+
+> [!NOTE]
+> **Seed policy.** An explicit non-zero `-obf-seed=<N>` makes runs reproducible and is meant
+> for debugging/testing. Release builds should omit `-obf-seed` (or pass `-obf-seed=0`), which
+> selects a fresh high-entropy seed per run, or generate a new non-zero seed for every build.
+> `-obf-deterministic` is debug/testing only and has no effect when a non-zero seed is given.
 
 ### Using clang (in-compiler, no opt round-trip)
 
@@ -161,11 +166,9 @@ gated by the default-off `-enable-obfuscation` flag. This works with both the
 (MSBuild/Visual Studio, CMake, Make) that call clang per translation unit.
 
 ```bash
-# clang driver
+# clang driver (release: omit -obf-seed; add a debug-only non-zero seed as needed)
 clang test.c -O2 \
   -mllvm -enable-obfuscation \
-  -mllvm -obf-seed=1 \
-  -mllvm -obf-deterministic \
   -o test.obf
 ```
 
@@ -173,8 +176,6 @@ clang test.c -O2 \
 # clang-cl driver (MSVC-style; forward LLVM flags with /clang:)
 clang-cl /O2 /c test.cpp `
   /clang:-mllvm /clang:-enable-obfuscation `
-  /clang:-mllvm /clang:-obf-seed=1 `
-  /clang:-mllvm /clang:-obf-deterministic `
   /Fotest.obj
 ```
 
@@ -188,11 +189,13 @@ annotations the flag is a no-op. Do not combine this with a separate
 
 ### Diagnostic passes
 
-These are useful when debugging config resolution or measuring impact:
+These are useful when debugging config resolution or measuring impact. Their output
+contains seeds, function/config details, and module paths — keep it for development
+auditing only, and do not publish or archive it with release build products or CI artifacts.
 
 ```bash
-# Print resolved per-function config and computed seeds
-opt -passes=obf-dump-config -S test.ll -o /dev/null -obf-verbose -obf-seed=1
+# Print resolved per-function config and computed seeds (debug: reproducible seed)
+opt -passes=obf-dump-config -S test.ll -o /dev/null -obf-verbose -obf-seed=<N>
 
 # Emit JSONL metrics per function (instruction counts, cyclomatic complexity, etc.)
 opt -passes=obf-metrics -S test.ll -o /dev/null > metrics.jsonl
@@ -206,8 +209,8 @@ opt -passes=obf-metrics -S test.ll -o /dev/null > metrics.jsonl
 
 | Option | Default | Meaning |
 |---|---:|---|
-| `-obf-seed=<N>` | 0 | Base seed. Non-zero makes all runs reproducible. |
-| `-obf-deterministic` | off | When seed is 0: derive module seed from module identifier hash (otherwise uses `random_device`). |
+| `-obf-seed=<N>` | 0 (auto) | Base seed. Explicit non-zero pins a reproducible build (debug/testing only). Omitted or `0` = auto: fresh high-entropy seed per run (release default). |
+| `-obf-deterministic` | off | Debug/testing only. When `-obf-seed` is omitted or 0: derive module seed from module identifier hash (otherwise uses `random_device` entropy). Ignored when a non-zero seed is given. |
 | `-obf-verify` | off | Run IR verification before/after each obfuscation stage. |
 | `-obf-verbose` | off | Print extra info (parsing, skips, budgets, pipeline order, etc.). |
 | `-obf-max-function-insts=<N>` | 0 (off) | Skip functions larger than N instructions. |
@@ -250,15 +253,21 @@ Both override modes still run conflict checks.
 
 | Option | Default | Meaning |
 |---|---:|---|
-| `-obf-seed-manifest=<path>` | "" | Write a JSON seed manifest (base/module/function/pass seeds) to stderr if set to `-`, else to the given path. |
-| `-obf-seed-manifest-md` | off | Also emit per-pass seed manifest into LLVM IR metadata (`obf.seed.manifest.<passId>`). |
+| `-obf-seed-manifest` | off | Boolean flag (no path argument). Print the per-function/per-pass seed manifest (module/function/pass seeds) to stderr. Debug only. |
+| `-obf-seed-manifest-md` | off | Also emit per-pass seed manifest into LLVM IR metadata (`obf.seed.manifest.<passId>`). Debug only; avoid in release builds and never ship the resulting IR/bitcode. |
+
+> [!NOTE]
+> Seed manifest, `-obf-verbose`, `-obf-dump-config`, `-obf-metrics`, and report artifacts are
+> development/debugging aids. They expose seeds, function/config details, and module paths and
+> must not be archived with release build products/CI artifacts.
 
 ### Debug info
 
-| Option | Default | Meaning |
-|---|---:|---|
-| `-obf-strip-debug` | off | Strip debug metadata from obfuscated functions only. |
-| `-obf-debug-synthetic` | on | Assign synthetic line-0 debug locations to obfuscation-inserted instructions so source steppers do not jump erratically. |
+> [!WARNING]
+> `-obf-strip-debug` and `-obf-debug-synthetic` are **not implemented** in this tree (there is
+> no corresponding `cl::opt`; passing them is rejected as an unknown option). Do not rely on
+> them. Release builds should instead avoid shipping debug info: use a Release (`NDEBUG`)
+> toolchain and do not distribute `.obj`/LLVM IR/bitcode, PDB, or MAP files.
 
 ### Shield auto-enable
 
@@ -300,13 +309,18 @@ The report system is designed for **debugging and troubleshooting**: it helps yo
 
 ### Enable report generation
 
-Run `opt` with a report directory and a fixed seed:
+Run `opt` with a report directory (add a non-zero `-obf-seed=<N>` when you need a
+reproducible debug run):
 
 ```bash
 opt -passes=obfuscation -S test.ll -o test.obf.ll \
-  -obf-seed=1 -obf-deterministic \
   -obf-report-dir=obf_report
 ```
+
+> [!WARNING]
+> Reports include seeds, function names, pass configuration, and module/source paths.
+> They are for development/troubleshooting only — do **not** ship or archive report
+> directories with release builds or CI artifacts.
 
 This produces:
 
@@ -859,7 +873,9 @@ __attribute__((annotate("obf: mba(prob=70), bcf(prob=30), vm(hardened=1,regEncry
   use it only for the most sensitive functions. See [VM.md](VM.md) for performance guidance.
 - **Budgets matter**: if the report shows many "skipped due to budget" entries, lower
   probabilities or raise global budget knobs (`-obf-ir-budget-multiplier`, `-obf-ir-budget-max`).
-- **Start deterministic**: fix `-obf-seed` during development so issues are reproducible.
+- **Start deterministic (debug)**: use a fixed non-zero `-obf-seed=<N>` during development
+  so issues are reproducible. For release, omit `-obf-seed` (auto high-entropy) or generate
+  a fresh non-zero seed per build; `-obf-deterministic` is debug/testing only.
 - **Don't combine `vm` and `flattening`** on the same function — they conflict.
 
 ---

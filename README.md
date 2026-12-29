@@ -185,9 +185,14 @@ C++: `[[clang::annotate("obf: mba(prob=60), bcf(prob=25)")]]`. See [`obf_annotat
 
 ```bash
 clang -S -emit-llvm -O0 test.c -o test.ll
-opt   -passes=obfuscation test.ll -S -o test.obf.ll -obf-seed=1 -obf-deterministic
+opt   -passes=obfuscation test.ll -S -o test.obf.ll
 clang test.obf.ll -O2 -o test.obf
 ```
+
+For debugging/reproducible runs, add `-obf-seed=<N>` (non-zero). Release builds should
+**omit** the seed (fresh high-entropy seed per run) or generate a new non-zero seed per
+build; never reuse a fixed seed such as `1` as a release default. `-obf-deterministic` is
+debug/testing only.
 
 **Loadable plugin** (`.so`):
 
@@ -196,7 +201,13 @@ opt -load-pass-plugin=./Obfuscator-linux-x64.so -passes=obfuscation test.ll -S -
 # or with clang: clang -fpass-plugin=./Obfuscator-linux-x64.so ...
 ```
 
-Diagnostics: `-passes=obf-dump-config` (resolved config), `-passes=obf-metrics` (JSONL).
+Diagnostics: `-passes=obf-dump-config` (resolved config), `-passes=obf-metrics` (JSONL),
+`-obf-verbose`, `-obf-seed-manifest`, and `-obf-report-dir`/`-obf-report-json`. These expose
+seeds, function/config details, and module paths: use them for development/debugging only
+and do not publish or archive their output with release build artifacts/CI artifacts.
+
+For release builds, use a Release (`NDEBUG`) toolchain and do not ship `.obj`/LLVM IR,
+PDB, or MAP files.
 
 ---
 
@@ -208,9 +219,13 @@ Seeds cascade `base → module → function → pass`:
   <img src="docs/img/seed_hierarchy.svg" alt="Hierarchical deterministic seed derivation" width="820">
 </p>
 
-- `-obf-seed=<N>` pins the base seed.
-- `-obf-deterministic` derives the module seed from a stable hash of the module id (when seed is 0).
-- `-obf-seed-manifest=seeds.json` dumps the full manifest.
+- `-obf-seed=<N>`: an explicitly provided **non-zero** seed pins a reproducible base seed
+  (debug/testing only). Omitting the flag or passing `-obf-seed=0` means auto: a fresh
+  high-entropy module seed per run (recommended for release).
+- `-obf-deterministic`: debug/testing only. When no non-zero seed is given, derives the
+  module seed from a stable hash of the module id instead of random entropy.
+- `-obf-seed-manifest`: debug-only boolean flag; prints the full per-function/per-pass
+  manifest to stderr (does not take a path).
 
 ---
 
